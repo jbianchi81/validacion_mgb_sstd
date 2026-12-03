@@ -85,5 +85,18 @@ Importa simulado y observado de estaciones en 'mapping_file' y guarda emparejado
 ```bash
 python -m scripts.pair_up_obs_sim
 ```
+
+#### scripts/get_scores_by_lead_time.py
+Calcula indicadores de eficiencia de los pronósticos (RMSE, MAE) por tiempo de anticipación y guarda en .csv (1 archivo por estación)
+```bash
+python -m scripts.get_scores_by_lead_time
+```
+
+#### scripts/get_scores_by_forecast_date.py
+Calcula indicadores de eficiencia de los pronósticos (RMSE, MAE) por fecha de pronóstico y guarda en .csv (1 archivo por estación)
+```bash
+python -m scripts.get_scores_by_forecast_date
+```
+
 ## Créditos
 Instituto Nacional del Agua - Argentina - 2026
