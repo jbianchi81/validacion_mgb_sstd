@@ -13,6 +13,7 @@ import pandas as pd
 import sys
 # from collections.abc import Iterator
 from urllib.parse import urlencode
+import numpy as np
 
 # startForecastTime = "2026-01-27T00%3A00%3A00Z"
 # endForecastTime = "2026-01-28T00%3A00%3A00Z"
@@ -397,7 +398,8 @@ class Timeseries:
         id : Optional[int] = None,
         timestart : Optional[datetime] = None,
         timeend : Optional[datetime] = None,
-        metadata_only : bool = False) -> Iterator[Self]:
+        metadata_only : bool = False,
+        order_by_forecast_date_desc : bool = False) -> Iterator[Self]:
         
         conditions = []
         params = []
@@ -431,6 +433,9 @@ class Timeseries:
             params.append(units)
 
         sql = "SELECT * FROM timeseries"
+
+        if order_by_forecast_date_desc:
+            sql = "%s ORDER BY forecast_date DESC" % sql
 
         if conditions:
             sql += " WHERE " + " AND ".join(conditions)
@@ -563,7 +568,8 @@ class Timeseries:
         forecastDate : Optional[datetime] = None,
         timestart : Optional[datetime] = None,
         timeend : Optional[datetime] = None,
-        metadata_only : bool = False
+        metadata_only : bool = False,
+        order_by_forecast_date_desc : bool = False
     ) -> Self:
         ts = next(cls.read(
             locationId=locationId,
@@ -572,7 +578,8 @@ class Timeseries:
             forecastDate=forecastDate,
             timestart=timestart,
             timeend=timeend,
-            metadata_only=metadata_only
+            metadata_only=metadata_only,
+            order_by_forecast_date_desc=order_by_forecast_date_desc
         ), None)
         if ts is None:
             raise ValueError("Timeseries not found")
@@ -641,6 +648,236 @@ class Timeseries:
                 ts.to_file(fname, include_id, format=format)
         else:
             raise ValueError("Falta filename o file_pattern")  
+
+def get_efficiency_by_forecast_date(
+    obs_location_id : str,
+    sim_location_id : str,
+    obs_parameter_id : str,
+    sim_parameter_id : str,
+    start_forecast_date : Optional[datetime] = None,
+    end_forecast_date : Optional[datetime] = None,
+    timestart : Optional[datetime] = None,
+    timeend : Optional[datetime] = None,
+    min_count : Optional[int] = 30,
+    sim_tail : Optional[int] = 180,
+    forecast_head : Optional[int] = 0
+) -> pd.DataFrame:
+    sql = """
+        WITH paired AS (
+            SELECT
+                s.series_id,
+                s.time,
+                t_s.forecast_date,
+                t_s.forecast_date - s.time AS forecast_age,
+                s.value AS sim_value,
+                o.value AS obs_value
+            FROM timeseries_values s
+            JOIN timeseries_values o
+                ON o.time = s.time
+            JOIN timeseries t_o ON o.series_id = t_o.id
+            JOIN timeseries t_s ON s.series_id = t_s.id
+            WHERE t_o.location_id = %s 
+            AND t_o.parameter_id = %s
+            AND t_s.location_id = %s 
+            AND t_s.parameter_id = %s 
+            AND t_s.forecast_date >= %s
+            AND t_s.forecast_date <= %s
+            AND s.time >= %s
+            AND s.time <= %s
+            AND extract(day from t_s.forecast_date - s.time) BETWEEN -1* %s AND %s
+        ),
+        stats_1 AS (
+            SELECT 
+                forecast_date,
+                min(forecast_age) AS min_forecast_age,
+                max(forecast_age) AS max_forecast_age,
+                min(time) AS min_time,
+                max(time) AS max_time,
+                count(time) AS count,
+                AVG(obs_value) AS mean_obs,
+                AVG(sim_value) AS mean_sim,
+                SQRT(AVG((obs_value - sim_value)^2)) AS rmse,
+                AVG(ABS(obs_value - sim_value)) AS mae
+            FROM paired
+            GROUP BY forecast_date
+        ),
+        stats_2 AS (
+            SELECT 
+                stats_1.forecast_date,
+                1 - (SUM((paired.obs_value - paired.sim_value)^2) / SUM((paired.obs_value - stats_1.mean_obs)^2)) AS nse
+            FROM stats_1
+            JOIN paired
+                ON paired.forecast_date=stats_1.forecast_date
+            WHERE stats_1.count >= %s
+            GROUP BY stats_1.forecast_date
+        )
+        SELECT
+            stats_1.forecast_date,
+            stats_1.min_forecast_age,
+            stats_1.max_forecast_age,
+            stats_1.min_time,
+            stats_1.max_time,
+            stats_1.count,
+            stats_1.mean_obs,
+            stats_1.mean_sim,
+            stats_1.rmse,
+            stats_1.mae,            
+            stats_2.nse
+        FROM stats_1
+        JOIN stats_2
+            ON stats_1.forecast_date = stats_2.forecast_date
+        ORDER BY stats_1.forecast_date"""
+    params = (
+        str(obs_location_id),
+        obs_parameter_id,
+        str(sim_location_id),
+        sim_parameter_id,
+        start_forecast_date or SENTINEL,
+        end_forecast_date or datetime.now(),
+        timestart or SENTINEL,
+        timeend or datetime(2100,1,1),
+        forecast_head or 0,
+        sim_tail or 90,
+        min_count or 30        
+    )
+    data = execStmtFetchAll(config["user_dsn"], sql, params)
+    return pd.DataFrame(data)
+
+def get_efficiency_by_lead_time(
+    obs_location_id : str,
+    sim_location_id : str,
+    obs_parameter_id : str,
+    sim_parameter_id : str,
+    start_forecast_date : Optional[datetime] = None,
+    end_forecast_date : Optional[datetime] = None,
+    timestart : Optional[datetime] = None,
+    timeend : Optional[datetime] = None,
+    min_count : Optional[int] = 30
+) -> pd.DataFrame:
+    sql = """
+        WITH paired AS (
+            SELECT
+                s.series_id,
+                s.time,
+                t_s.forecast_date,
+                s.time - t_s.forecast_date AS lead_time,
+                s.value AS sim_value,
+                o.value AS obs_value
+            FROM timeseries_values s
+            JOIN timeseries_values o
+                ON o.time = s.time
+            JOIN timeseries t_o ON o.series_id = t_o.id
+            JOIN timeseries t_s ON s.series_id = t_s.id
+            WHERE t_o.location_id = %s 
+            AND t_o.parameter_id = %s
+            AND t_s.location_id = %s 
+            AND t_s.parameter_id = %s 
+            AND t_s.forecast_date >= %s
+            AND t_s.forecast_date <= %s
+            AND s.time >= %s
+            AND s.time <= %s
+            AND s.time >= t_s.forecast_date
+        ),
+        stats_1 AS (
+            SELECT 
+                lead_time,
+                min(forecast_date) AS min_forecast_date,
+                max(forecast_date) AS max_forecast_date,
+                min(time) AS min_time,
+                max(time) AS max_time,
+                count(time) AS count,
+                AVG(obs_value) AS mean_obs,
+                AVG(sim_value) AS mean_sim,
+                SQRT(AVG((obs_value - sim_value)^2)) AS rmse,
+                AVG(ABS(obs_value - sim_value)) AS mae
+            FROM paired
+            GROUP BY lead_time
+        ),
+        stats_2 AS (
+            SELECT 
+                stats_1.lead_time,
+                1 - (SUM((paired.obs_value - paired.sim_value)^2) / SUM((paired.obs_value - stats_1.mean_obs)^2)) AS nse
+            FROM stats_1
+            JOIN paired
+                ON paired.lead_time=stats_1.lead_time
+            WHERE stats_1.count >= %s
+            GROUP BY stats_1.lead_time
+        )
+        SELECT
+            stats_1.lead_time,
+            stats_1.min_forecast_date,
+            stats_1.max_forecast_date,
+            stats_1.min_time,
+            stats_1.max_time,
+            stats_1.count,
+            stats_1.mean_obs,
+            stats_1.mean_sim,
+            stats_1.rmse,
+            stats_1.mae,            
+            stats_2.nse
+        FROM stats_1
+        JOIN stats_2
+            ON stats_1.lead_time = stats_2.lead_time
+        ORDER BY stats_1.lead_time"""
+    params = (
+        str(obs_location_id),
+        obs_parameter_id,
+        str(sim_location_id),
+        sim_parameter_id,
+        start_forecast_date or SENTINEL,
+        end_forecast_date or datetime.now(),
+        timestart or SENTINEL,
+        timeend or datetime(2100,1,1),
+        min_count or 30
+    )
+    data = execStmtFetchAll(config["user_dsn"], sql, params)
+    return pd.DataFrame(data)
+
+def get_sim_efficiency_scores(
+    obs_location_id : str, 
+    sim_location_id : str, 
+    obs_parameter_id : str,
+    sim_parameter_id : str,
+    timestep : Optional[timedelta] = None,
+    units : Optional[str] = None,
+    qualifier_id : Optional[str] = "",
+    forecast_date : Optional[datetime] = None,
+    timestart : Optional[datetime] = None, 
+    timeend : Optional[datetime] = None, 
+    obs_flag : Optional[int] = None, 
+    sim_flag : Optional[int] = None
+) -> dict:
+    obs_ts = Timeseries.read_one(
+        obs_location_id,
+        obs_parameter_id,
+        qualifier_id or "",
+        timestart=timestart,
+        timeend=timeend,
+        metadata_only=True
+    )
+    sim_ts = Timeseries.read_one(
+        sim_location_id,
+        sim_parameter_id,
+        qualifier_id or "",
+        forecast_date,
+        timestart=timestart,
+        timeend=timeend,
+        metadata_only=True,
+        order_by_forecast_date_desc=True
+    )
+    df_paired = read_paired(obs_ts.id, sim_ts.id, timestart, timeend, obs_flag, sim_flag)
+    if len(df_paired) == 0:
+        raise ValueError("No se encontraron datos emparejados")
+    obs_values = df_paired["obs"].values
+    sim_values = df_paired["sim"].values
+    nse = 1 - (np.sum((obs_values - sim_values)**2) / np.sum((obs_values - np.mean(obs_values))**2))
+    rmse = np.sqrt(np.mean((obs_values - sim_values)**2))
+    mae = np.mean(np.abs(obs_values - sim_values))
+    return {
+        "nse": nse,
+        "rmse": rmse,
+        "mae": mae
+    }
 
 def read_paired(
     obs_series_id : int, 
