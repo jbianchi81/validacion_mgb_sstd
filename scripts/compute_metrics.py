@@ -96,6 +96,11 @@ def main():
     ap.add_argument("--tol", type=int, default=0, help="Tolerancia en pasos (default 0)")
     ap.add_argument("--min-n", type=int, default=10, help="Mínimo de pares por evaluación")
     ap.add_argument("--output", default="data/metrics.csv")
+    ap.add_argument("--start-forecast-date", type=pd.to_datetime, default=None,
+                    help="Si se indica, solo se usan corridas a partir de esa fecha de pronóstico")
+    ap.add_argument("--end-forecast-date", type=pd.to_datetime, default=None,
+                    help="Si se indica, solo se usan corridas hasta esa fecha de pronóstico")
+    ap.add_argument("--estacion", default=None, help="Si se indica, solo se usan corridas de esa estación")
     args = ap.parse_args()
 
     rutas = sorted(glob.glob(os.path.join(args.input_dir, "**", "*.csv"), recursive=True))
@@ -103,6 +108,13 @@ def main():
     if not corridas:
         raise SystemExit(f"No encontré CSV emparejados en {args.input_dir}")
     todo = pd.concat(corridas, ignore_index=True)
+
+    if args.start_forecast_date:
+        todo = todo[todo["forecast_date"] >= args.start_forecast_date.tz_localize('UTC')]
+    if args.end_forecast_date:
+        todo = todo[todo["forecast_date"] <= args.end_forecast_date.tz_localize('UTC')]
+    if args.estacion:
+        todo = todo[todo["estacion"] == args.estacion]
 
     niveles = cargar_niveles(args.levels_file) if os.path.exists(args.levels_file) else {}
     if not niveles:
