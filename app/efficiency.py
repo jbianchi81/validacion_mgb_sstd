@@ -77,7 +77,7 @@ def metricas_por_plazo(
     if pares.empty:
         return pd.DataFrame()
     df = pares.copy()
-    df["time"] = pd.to_datetime(df["time"], utc=True)
+    df["time"] = pd.to_datetime(df["time"], utc=True, cache=False)
     df["obs"] = pd.to_numeric(df["obs"], errors="coerce")
     df["sim"] = pd.to_numeric(df["sim"], errors="coerce")
     df["lead_dias"] = np.floor(df["lead_seconds"].astype(float) / 86400).astype(int) + 1
