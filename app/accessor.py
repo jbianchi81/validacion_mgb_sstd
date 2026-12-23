@@ -48,6 +48,14 @@ class DateTime(TypedDict):
     date : str
     time : str
 
+class ThresholdDict(TypedDict):
+    id : str
+    name : str
+    value : str
+    type : str
+    groupId : str
+    groupName : str
+
 class TimeSeriesHeader(TypedDict):
     type : str
     moduleInstanceId : str
@@ -68,6 +76,7 @@ class TimeSeriesHeader(TypedDict):
     creationDate : str
     creationTime : str
     approvedDate : DateTime
+    thresholds : Optional[List[ThresholdDict]]
 
 class TimeseriesResponse(TypedDict):
     header : TimeSeriesHeader
@@ -298,7 +307,21 @@ class TimeseriesValue:
         return ts_values
 
 
+class Threshold:
+    id: str
+    name : str
+    value : float
+    type : str
+    groupId : str
+    groupName : str
 
+    def __init__(self, params):
+        self.id = params["id"]
+        self.name = params["name"]
+        self.value = float(params["value"])
+        self.type = params["type"]
+        self.groupId = params["groupId"]
+        self.groupName = params["groupName"]
 
 @dataclass
 class Timeseries:
@@ -311,6 +334,7 @@ class Timeseries:
     location : Optional[Location] = None
     values : Optional[List[TimeseriesValue]] = None
     id : Optional[int] = None
+    thresholds : Optional[List[Threshold]] = None
 
     @classmethod
     def from_api_response(cls, data : GetTimeseriesResponse, save : bool=False):
@@ -350,7 +374,8 @@ class Timeseries:
             timestep = parseTimestep(data["header"]["timeStep"]),
             units = data["header"]["units"],
             location = Location.from_api_response(data),
-            values = TimeseriesValue.from_api_response(data, time_zone, float(data["header"]["missVal"]) if "missVal" in data["header"] else None)
+            values = TimeseriesValue.from_api_response(data, time_zone, float(data["header"]["missVal"]) if "missVal" in data["header"] else None),
+            thresholds = [Threshold(th) for th in data["header"]["thresholds"]] if "thresholds" in data["header"] else None
         )
     
     @classmethod
@@ -926,7 +951,8 @@ def download_timeseries(
         parameterIds : Union[str,List[str],None] = None,
         timestart : Optional[datetime] = None,
         timeend : Optional[datetime] = None,
-        qualifierIds : Union[str,List[str],None] = None
+        qualifierIds : Union[str,List[str],None] = None,
+        showThresholds : Optional[bool] = None
 ) -> GetTimeseriesResponse:
     # https://sstdfews.cicplata.org/FewsWebServices/rest/fewspiservice/v1/timeseries?filterId=Mod_Hydro_Output_Selected&startForecastTime=2026-01-27T00%3A00%3A00Z&endForecastTime=2026-01-28T00%3A00%3A00Z&documentFormat=PI_JSON
 
@@ -950,7 +976,8 @@ def download_timeseries(
             "documentFormat": documentFormat,
             "startTime": startTime,
             "endTime": endTime,
-            "qualifierIds": qualifierIds
+            "qualifierIds": qualifierIds,
+            "showThresholds": showThresholds
         }
     # logging.debug(f'GET {url}?{urlencode(params)}')
     response = requests.get(
